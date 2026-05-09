@@ -1,0 +1,4 @@
+# Copy to ~/.clipboard-ssh/config or run ./setup-macos.sh.
+CLIPBOARD_SSH_REMOTE=exos
+CLIPBOARD_SSH_REMOTE_DIR=/home/ubuntu/.clipboard-ssh-uploads
+CLIPBOARD_SSH_PREFIX=' @'

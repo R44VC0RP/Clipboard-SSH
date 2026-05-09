@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -z "${HOME:-}" ]; then
+  HOME="$(cd ~ && pwd -P)"
+fi
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+
+CONFIG="${CLIPBOARD_SSH_CONFIG:-$HOME/.clipboard-ssh/config}"
+MODE="stdout"
+LOG_FILE="${CLIPBOARD_SSH_LOG:-$HOME/Library/Logs/clipboard-ssh.log}"
+PREFIX="${CLIPBOARD_SSH_PREFIX:- @}"
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=3 -o ServerAliveCountMax=1)
+
+if [ -f "$CONFIG" ]; then
+  # shellcheck disable=SC1090
+  source "$CONFIG"
+fi
+
+REMOTE="${CLIPBOARD_SSH_REMOTE:-${REMOTE:-}}"
+REMOTE_DIR="${CLIPBOARD_SSH_REMOTE_DIR:-${REMOTE_DIR:-}}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --stdout)
+      MODE="stdout"
+      ;;
+    --clipboard)
+      MODE="clipboard"
+      ;;
+    --help|-h)
+      printf 'Usage: clipboard-ssh-image [--stdout|--clipboard]\n'
+      exit 0
+      ;;
+    *)
+      printf 'Unknown option: %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+log() {
+  mkdir -p "$(dirname "$LOG_FILE")" >/dev/null 2>&1 || true
+  printf '%s helper %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG_FILE" 2>/dev/null || true
+}
+
+die() {
+  log "error: $*"
+  printf '%s\n' "$*" >&2
+  osascript -e "display notification \"${*//\"/\\\"}\" with title \"clipboard-ssh\"" >/dev/null 2>&1 || true
+  exit 1
+}
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"
+}
+
+validate_remote_dir() {
+  if [ -z "$REMOTE_DIR" ]; then
+    die "CLIPBOARD_SSH_REMOTE_DIR is not configured"
+  fi
+  if [[ "$REMOTE_DIR" != /* ]]; then
+    die "CLIPBOARD_SSH_REMOTE_DIR must be an absolute remote path"
+  fi
+  case "$REMOTE_DIR" in
+    *[!A-Za-z0-9_./@%+=:,-]* )
+      die "CLIPBOARD_SSH_REMOTE_DIR contains unsupported characters"
+      ;;
+  esac
+}
+
+require_cmd pngpaste
+require_cmd ssh
+require_cmd scp
+require_cmd uuidgen
+
+[ -n "$REMOTE" ] || die "CLIPBOARD_SSH_REMOTE is not configured"
+validate_remote_dir
+
+log "start mode=$MODE remote=$REMOTE remote_dir=$REMOTE_DIR"
+
+tmp="$(mktemp -t clipboard-ssh.XXXXXX.png)"
+trap 'rm -f "$tmp"' EXIT
+
+log "running pngpaste"
+if ! pngpaste "$tmp" >/dev/null 2>&1; then
+  die "No image found in clipboard"
+fi
+log "pngpaste ok bytes=$(wc -c <"$tmp" 2>/dev/null || printf unknown)"
+
+uuid="$(uuidgen | tr 'A-Z' 'a-z')"
+name="clip-$(date +%Y%m%d-%H%M%S)-${uuid}.png"
+remote_path="${REMOTE_DIR}/${name}"
+
+log "creating remote directory"
+ssh "${SSH_OPTS[@]}" "$REMOTE" "mkdir -p -- $REMOTE_DIR"
+
+log "uploading $remote_path"
+scp -q -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=3 -o ServerAliveCountMax=1 "$tmp" "$REMOTE:$remote_path"
+log "upload ok"
+
+reference="${PREFIX}${remote_path}"
+
+case "$MODE" in
+  stdout)
+    printf '%s\n' "$reference"
+    ;;
+  clipboard)
+    require_cmd pbcopy
+    printf '%s' "$reference" | pbcopy
+    osascript -e "display notification \"Copied ${name}\" with title \"clipboard-ssh\"" >/dev/null 2>&1 || true
+    printf '%s\n' "$reference"
+    ;;
+  *)
+    die "Unknown mode: $MODE"
+    ;;
+esac
